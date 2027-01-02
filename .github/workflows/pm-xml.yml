@@ -1,0 +1,55 @@
+# .github/workflows/pm-xml.yml  (pm-xml deposunda)
+# PlatinMarket XML'lerini 30 dakikada bir çekip bu depoya koyar.
+# Her seferinde tek commit'lik geçmişle (orphan) yazar, depo büyümez.
+name: PlatinMarket XML
+
+on:
+  schedule:
+    # İstanbul saatiyle 09:07 - 17:37 arası, 30 dk arayla (cron UTC: TR = UTC+3).
+    # 18:00 sonrası ve 09:00 öncesi istek gönderilmez. GitHub birkaç dakika geciktirebilir.
+    - cron: "7,37 6-14 * * *"
+  workflow_dispatch:          # Actions sekmesinden elle çalıştırma
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pm-xml
+  cancel-in-progress: false
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: XML'leri indir
+        run: |
+          set -u
+          got=0
+          for f in gm akakce; do
+            if curl -fsS --max-time 90 --retry 2 --retry-delay 10 \
+                 -A "Mozilla/5.0 (compatible; ErtelStokSenkron/1.0)" \
+                 -o "$f.tmp" "https://www.ertelgsm.com/xml-cikti/$f"; then
+              n=$(grep -o "<entry>\|<product>" "$f.tmp" | wc -l)
+              if [ "$n" -ge 100 ]; then
+                mv "$f.tmp" "$f.xml"; got=$((got+1)); echo "$f: $n ürün"
+              else
+                echo "::warning::$f eksik geldi ($n ürün), eski dosya korunuyor"; rm -f "$f.tmp"
+              fi
+            else
+              echo "::warning::$f indirilemedi, eski dosya korunuyor"; rm -f "$f.tmp"
+            fi
+          done
+          [ "$got" -gt 0 ] || { echo "::error::Hiçbir XML alınamadı"; exit 1; }
+          date -u +%Y-%m-%dT%H:%M:%SZ > son-cekim.txt
+
+      - name: Depoya yaz
+        run: |
+          git config user.name "pm-xml-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan yeni
+          git add -A
+          git commit -qm "XML $(cat son-cekim.txt)"
+          git push -f origin yeni:main
